@@ -145,7 +145,7 @@ select option { background: var(--panel); color: var(--text); }
 .verdict-card { min-width: 0; }
 .verdict-banner { min-height: 77px; display: flex; align-items: center; gap: 13px; padding: 13px; border: 1px solid var(--border); border-radius: 8px 8px 0 0; background: var(--panel); }
 .verdict-banner.blocked { background: linear-gradient(100deg, #32201e, var(--panel) 70%); border-color: #70413c; }
-.verdict-banner.review { background: linear-gradient(100deg, #332c1e, var(--panel) 70%); border-color: #645131; }
+.verdict-banner.warn { background: linear-gradient(100deg, #332c1e, var(--panel) 70%); border-color: #645131; }
 .verdict-banner.approved { background: linear-gradient(100deg, #1d3022, var(--panel) 70%); border-color: #3d6247; }
 .verdict-icon { width: 34px; height: 34px; border-radius: 50%; display: grid; place-items: center; font: 700 17px var(--mono); color: var(--amber); background: #45381f; }
 .blocked .verdict-icon { color: var(--red); background: #4a2a27; }

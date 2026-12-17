@@ -68,6 +68,7 @@ function App() {
   const [importText, setImportText] = useState("");
   const [importType, setImportType] = useState("incident");
   const [importProgress, setImportProgress] = useState("");
+  const [importRetained, setImportRetained] = useState(false);
   const [evalReport, setEvalReport] = useState<EvalReport | null>(null);
   const [replayPoints, setReplayPoints] = useState<ReplayPoint[]>([]);
   const [replayProgress, setReplayProgress] = useState("");
@@ -94,7 +95,7 @@ function App() {
         }
       })
       .catch((cause: Error) => setError(cause.message));
-    api<{ records: Citation[] }>(`/memory?query=timeout%20rule%20prior%20incident&repo=${encodeURIComponent(repo)}`)
+    api<{ records: Citation[] }>(`/memories?query=timeout%20rule%20prior%20incident&repo=${encodeURIComponent(repo)}`)
       .then((result) => setMemories(result.records))
       .catch((cause: Error) => setError(cause.message));
     api<{ text?: string; created_at?: string } | null>("/reflect/latest")
@@ -103,6 +104,13 @@ function App() {
       })
       .catch((cause: Error) => setError(cause.message));
   }, []);
+
+  useEffect(() => {
+    if (!repo.trim()) return;
+    api<{ records: Citation[] }>(`/memories?query=timeout%20rule%20prior%20incident&repo=${encodeURIComponent(repo.trim())}`)
+      .then((result) => setMemories(result.records))
+      .catch((cause: Error) => setError(cause.message));
+  }, [repo]);
 
   const resetError = () => {
     setError("");
@@ -114,7 +122,7 @@ function App() {
     setLoadingReview(true);
     setPatchPreview("");
     try {
-      const result = await api<ReviewResponse>("/review", {
+      const result = await api<ReviewResponse>("/review-pr", {
         method: "POST",
         body: JSON.stringify({ diff, repo, use_memory: useMemory }),
       });
@@ -207,7 +215,7 @@ function App() {
     setBusy("teach");
     resetError();
     try {
-      const result = await api<{ record: Citation }>("/teach", {
+      const result = await api<{ record: Citation }>("/teach-memory", {
         method: "POST",
         body: JSON.stringify({
           text: ruleText,
@@ -265,6 +273,7 @@ function App() {
         setError(String(event.message));
       } else if (event.type === "complete") {
         setImportProgress(`Imported ${event.total} history item(s).`);
+        setImportRetained(true);
         setNotice("Imported history is available to future Hindsight recalls.");
       }
     });
@@ -273,6 +282,7 @@ function App() {
   const submitImport = async (event: FormEvent) => {
     event.preventDefault();
     resetError();
+    setImportRetained(false);
     try {
       const response = await fetch("/api/import/stream", {
         method: "POST",
@@ -290,6 +300,7 @@ function App() {
     const file = event.target.files?.[0];
     if (!file) return;
     resetError();
+    setImportRetained(false);
     const form = new FormData();
     form.append("file", file);
     form.append("author", author);
@@ -344,6 +355,26 @@ function App() {
     }
   };
 
+  const seedDemo = async () => {
+    resetError();
+    setBusy("seed");
+    try {
+      const result = await api<{ message: string }>(
+        `/seed-demo?repo=${encodeURIComponent(repo.trim())}`,
+        { method: "POST" },
+      );
+      setNotice(result.message);
+      const recalled = await api<{ records: Citation[] }>(
+        `/memories?query=team%20rules%20incidents%20review%20feedback&repo=${encodeURIComponent(repo)}`,
+      );
+      setMemories(recalled.records);
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : "Demo seed failed.");
+    } finally {
+      setBusy("");
+    }
+  };
+
   const resetDemo = async () => {
     resetError();
     setBusy("reset");
@@ -355,7 +386,7 @@ function App() {
       setReplayPoints([]);
       setReplayProgress("");
       setRetirementMemory("");
-      api<{ records: Citation[] }>(`/memory?query=timeout%20rule%20prior%20incident&repo=${encodeURIComponent(repo)}`)
+      api<{ records: Citation[] }>(`/memories?query=timeout%20rule%20prior%20incident&repo=${encodeURIComponent(repo)}`)
         .then((result) => setMemories(result.records))
         .catch((cause: Error) => setError(cause.message));
       setNotice(result.message);
@@ -661,6 +692,14 @@ function App() {
             <span className="memory-spark" aria-hidden="true">✳</span>
             <p>{review ? `${recallCount} recalled source${recallCount === 1 ? "" : "s"} for this review.` : "Hindsight recalls relevant team knowledge as changes arrive."}</p>
           </div>
+          <div className="memory-summary-actions">
+            <button
+              className="secondary-button full-button"
+              type="button"
+              onClick={seedDemo}
+              disabled={health?.memory_backend !== "hindsight" || busy === "seed"}
+            >{busy === "seed" ? "Seeding Hindsight…" : "Seed demo memories"}</button>
+          </div>
 
           <div className="memory-list" aria-live="polite">
             {memories.length ? memories.map((memory) => (
@@ -715,6 +754,7 @@ function App() {
               </div>
               <button className="secondary-button full-button" type="submit" disabled={!importText.trim() || Boolean(importProgress)}>Import and retain</button>
               {importProgress && <p className="progress-copy" aria-live="polite"><span className="spinner" />{importProgress}</p>}
+              {importRetained && <button className="text-button full-button" type="button" onClick={() => { setImportRetained(false); void runReview(); }}>Review current diff with new memories ↗</button>}
             </form>
           </details>
 

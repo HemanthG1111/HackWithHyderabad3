@@ -28,7 +28,7 @@ export interface Finding {
 }
 
 export interface ReviewResponse {
-  verdict: "APPROVED" | "REVIEW" | "BLOCKED";
+  verdict: "APPROVED" | "WARN" | "BLOCKED";
   findings: Finding[];
   memories_recalled: Citation[];
   recall_latency_ms: number | null;

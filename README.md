@@ -1,6 +1,6 @@
 # PR Guard
 
-PR Guard reviews pull-request diffs against deterministic code checks and a team's Hindsight memory. Findings show the incident, rule, or review feedback that supports them, along with its author, date, and confidence. A `BLOCKED` verdict is assigned only when at least one finding has a grounded incident citation.
+PR Guard reviews pull-request diffs against deterministic code checks and a team's Hindsight memory. Findings show the incident, rule, or review feedback that supports them, along with its author, date, and confidence. Verdicts are `APPROVED`, `WARN`, or `BLOCKED`; `BLOCKED` is assigned only when at least one finding has a grounded incident citation.
 
 The seed history and pull requests in this repository are synthetic. They are clearly marked in their memory metadata and are intended only for the demo.
 
@@ -24,7 +24,7 @@ flowchart LR
     API --> Browser
 ```
 
-The backend detects high-signal patterns first, recalls against short issue summaries rather than the raw diff, and gives the review model only the matching memory IDs. The server validates the model response and removes unsupported or superseded citations before deriving the verdict. The `Memory OFF` switch skips recall; it does not skip the detector or review pass.
+The backend detects high-signal patterns first, recalls against short issue summaries rather than the raw diff, and gives the review model only the recalled memory IDs. The server validates each citation against the recalled set, removes unsupported or superseded memories, and checks whether the memory contains evidence relevant to that detector before deriving the verdict. A recalled but unrelated incident cannot turn a finding into `BLOCKED`. The `Memory OFF` switch skips recall; it does not skip the detector or review pass.
 
 ## Hindsight: verified integration
 
@@ -92,13 +92,13 @@ Accept/dismiss events are retained in Hindsight as well as counted locally. Conf
 
 4. Open `http://localhost:5173`.
 
-The API is available at `http://localhost:8000/docs`. To seed the configured Hindsight bank with the synthetic team history, run this once from the project directory:
+The API is available at `http://localhost:8000/docs`. Use **Seed demo memories** in the dashboard to retain the synthetic team history in the selected repository's Hindsight bank. The equivalent endpoint is `POST /api/seed-demo?repo=acme/payments-api`. To seed the configured default bank from the command line:
 
 ```powershell
 docker compose exec api python -m backend.memory.seed_cloud
 ```
 
-The app's default bank ID is `pr-guard-demo`. Re-running the seed is safe because each synthetic entry has a stable document ID.
+The app's default bank ID is `pr-guard-demo`. Re-running the seed is safe because each synthetic entry has a stable document ID. The dashboard also provides `/api/review-pr`, `/api/teach-memory`, and `/api/memories`; the original `/api/review`, `/api/teach`, and `/api/memory` paths remain available.
 
 ### Local development
 
@@ -122,9 +122,11 @@ The Vite dev server proxies API calls to port 8000. If credentials are unavailab
 2. Run deterministic checks for missing HTTP timeouts, unbounded retries, unpaginated queries, raw exception exposure, missing idempotency keys, N+1 queries, and secrets in logs.
 3. Generate two targeted recall queries per candidate: incident/post-mortem context and current rules/feedback. The raw diff is not sent to recall.
 4. Send changed-code chunks, detector candidates, and recalled memories to Groq using a strict `submit_review` function schema. Pydantic validates the parsed JSON. The primary model gets one retry, then the fallback model gets one attempt; if all fail, deterministic findings are returned with a visible fallback status.
-5. Ground citations server-side against the recalled result IDs, remove superseded memories from current guidance, generate a one-line unified diff preview, and derive `BLOCKED` only from an incident citation.
+5. Ground citations server-side against recalled result IDs and detector-specific evidence terms; remove unsupported, irrelevant, and superseded memories. Generate a one-line unified diff preview, and derive `BLOCKED` only from a relevant incident citation.
 
-The configured models are `openai/gpt-oss-120b` and `qwen/qwen3-32b`. In the environment used for this delivery, both Groq requests were denied with HTTP 403 (“Access denied. Please check your network settings”). Deterministic fallback was exercised; live Groq function-calling behavior therefore remains unverified here.
+This evidence gate is a deliberate guardrail: semantic retrieval alone is not proof. For a detector-backed finding such as a missing HTTP timeout, a candidate incident must mention a timeout, deadline, or abort signal before it can support the finding. Unrelated recalled memories can still appear in the memory rail, but they cannot justify a block.
+
+The configured models are `openai/gpt-oss-120b` and `qwen/qwen3-32b`. A live timeout review completed with `analysis_mode=groq`, returned one finding with three relevant citations, and removed one recalled memory that did not support the finding. The final `BLOCKED` verdict was grounded in a relevant incident citation. Provider availability can still vary; deterministic fallback remains covered by tests.
 
 ## Seed data and replay
 
@@ -144,7 +146,7 @@ The harness uses twelve synthetic PR fixtures: nine with a labeled known issue a
 
 | Memory | Precision | Recurring issue recall | Cited incident recall | Citation grounding |
 |---|---:|---:|---:|---:|
-| ON | 100.0% | 100.0% | 55.6% | 100.0% |
+| ON | 100.0% | 100.0% | 88.9% | 100.0% |
 | OFF | 100.0% | 100.0% | 0.0% | N/A |
 
 This small, curated fixture set shows the deterministic detectors finding the labeled patterns with or without recall; it does **not** establish a production precision/recall rate or a detector recall gain from memory. The cited-recall column makes the memory contribution explicit: some detected cases have no incident context in recall. Re-run the command after changing detectors or fixtures and use its output rather than carrying these values forward.
@@ -157,12 +159,21 @@ Set-Location frontend
 npm run build
 ```
 
-Tests cover diff detection/parsing, grounding, supersession and confidence, memory-off behavior, replay chronology, repository bank mapping, feedback provenance, and a mocked Hindsight client.
+The verified suite contains 21 tests covering diff detection/parsing, relevance-aware citation grounding, supersession and confidence, memory-off behavior, recall degradation, replay chronology, repository bank mapping, feedback provenance, API aliases and demo seeding, and a mocked Hindsight client.
+
+## Submission readiness
+
+- [Team room and task board](TEAM_ROOM.md) provides a shared project goal, participant directory, task board, requests, decisions, and activity history for the team.
+- Repository: clean architecture, Docker Compose startup, API documentation, tests, demo script, and this README are included.
+- Public submission content drafts are in [article.md](article.md), [linkedin-post.txt](linkedin-post.txt), and [video-script.md](video-script.md). They require human review and publication.
+- The project team uses BAND AI Desktop for collaboration. Track participant focus and carry persistent project context in the team room.
+- Publishing and team-member participation cannot be completed from source code alone: each member should publish the article and social post, while the team publishes one public 2–5 minute video.
+- Do not present the fixture metrics as a production benchmark. The metrics describe twelve synthetic fixtures and must be rerun after detector or fixture changes.
 
 ## Limitations
 
 - The synthetic corpus and small fixture set are not a substitute for team-specific history or a broad production benchmark.
-- Groq live tool-calling could not be verified in this environment because of the provider/network 403 response; the deterministic fallback is covered.
+- Groq live tool-calling was verified in one live review; provider availability can still vary, and deterministic fallback is covered by tests.
 - Confidence and supersession are local to the API instance's SQLite file. Use a shared persistent volume and database strategy before deploying multiple API replicas.
 - Replay banks are isolated but are not automatically deleted.
 - The dashboard previews patches; it does not modify a checkout or open a pull request.

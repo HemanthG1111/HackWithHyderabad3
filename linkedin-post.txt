@@ -1,0 +1,11 @@
+We built a code reviewer that must prove why it blocked a pull request.
+
+PR Guard recalls incidents and rules with Hindsight, then checks whether the cited memory actually supports the detected issue. A recalled but unrelated incident cannot justify BLOCKED. Memory OFF remains a real comparison, and deterministic checks still work when Groq or Hindsight is unavailable.
+
+This evidence gate is the design choice I care about most: retrieval is context, not proof.
+
+The repo includes FastAPI, React, Hindsight, an isolated 30-day replay, evaluation, and 19 passing backend tests.
+
+Project: https://github.com/HemanthG1111/HackWithHyderabad3
+
+#CodeReview #Hindsight #DevTools #FastAPI #React

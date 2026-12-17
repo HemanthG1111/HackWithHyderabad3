@@ -5,32 +5,31 @@ import logging
 from time import perf_counter
 from typing import Any
 
-from hindsight_client import Hindsight
-
-from backend.config import settings
 from backend.data.seed import SEED_MEMORIES
 from backend.memory.hindsight_adapter import HindsightMemory
+from backend.memory.local import memory_service
 from backend.memory.registry import MemoryRegistry
 
 logger = logging.getLogger("pr_guard.seed")
 
 
-def seed_cloud(bank_id: str | None = None) -> dict[str, Any]:
-    target_bank = bank_id or settings.hindsight_bank_id
+def seed_cloud(repo: str = "acme/payments-api") -> dict[str, Any]:
+    memory = memory_service(repo)
+    if not isinstance(memory, HindsightMemory):
+        raise RuntimeError("Demo seed is only available with Hindsight Cloud.")
+    target_bank = memory.bank_id
     items = [
         {
             "content": item["content"],
             "context": item["context"],
             "timestamp": item["date"],
             "document_id": f"seed-{item['id']}",
-            "metadata": item["metadata"],
-            "tags": item["tags"],
+            "metadata": {**item["metadata"], "repo": repo},
+            "tags": [tag if not tag.startswith("repo:") else f"repo:{repo}" for tag in item["tags"]],
         }
         for item in SEED_MEMORIES
     ]
     started = perf_counter()
-    memory = HindsightMemory(target_bank)
-    memory.ensure_bank("acme/payments-api")
     with memory._client() as client:
         retained = client.retain_batch(
             bank_id=target_bank,

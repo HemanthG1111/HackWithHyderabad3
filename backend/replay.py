@@ -182,7 +182,11 @@ async def stream_replay() -> AsyncIterator[str]:
                 "bank_id": bank_id,
                 "chart": chart,
                 "memory_backend": settings.memory_backend,
-                "note": "The replay bank is isolated and retained for inspection in Hindsight Cloud.",
+                "note": (
+                    "The replay bank is isolated and retained for inspection in Hindsight Cloud."
+                    if settings.memory_backend != "local"
+                    else "The replay used the process-local synthetic memory stub."
+                ),
             }
         )
     except Exception as exc:

@@ -17,6 +17,7 @@ from backend.eval import evaluate
 from backend.memory.local import LocalMemory, memory_service
 from backend.memory.registry import MemoryRegistry
 from backend.memory import scheduler
+from backend.memory.seed_cloud import seed_cloud
 from backend.models import (
     FeedbackRequest,
     ImportRequest,
@@ -63,6 +64,7 @@ def presets() -> list[dict[str, Any]]:
     ]
 
 
+@router.post("/review-pr")
 @router.post("/review")
 def review(request: ReviewRequest) -> dict[str, Any]:
     try:
@@ -70,7 +72,6 @@ def review(request: ReviewRequest) -> dict[str, Any]:
             request.diff,
             repo=request.repo,
             use_memory=request.use_memory,
-            memory_override=memory_service(request.repo) if request.use_memory else None,
         )
     except Exception as exc:
         logger.exception("Review failed for repo=%s", request.repo)
@@ -78,6 +79,7 @@ def review(request: ReviewRequest) -> dict[str, Any]:
     return result.model_dump()
 
 
+@router.get("/memories")
 @router.get("/memory")
 def recall_memories(
     query: str,
@@ -178,6 +180,7 @@ def propose_retirement(request: RetirementRequest) -> dict[str, Any]:
     return {"status": "proposed", "requires_human_approval": True}
 
 
+@router.post("/teach-memory")
 @router.post("/teach")
 def teach_rule(request: TeachRuleRequest) -> dict[str, Any]:
     record_id = str(uuid.uuid4())
@@ -231,6 +234,27 @@ def teach_rule(request: TeachRuleRequest) -> dict[str, Any]:
         "record": _citation(match, registry).model_dump(),
         "superseded_memory_id": request.supersedes_memory_id,
         "retain": retain_result,
+    }
+
+
+@router.post("/seed-demo")
+async def seed_demo(repo: str = "acme/payments-api") -> dict[str, Any]:
+    if not repo.strip() or len(repo) > 160:
+        raise HTTPException(status_code=422, detail="Repository must be between 1 and 160 characters.")
+    if settings.memory_backend != "hindsight":
+        raise HTTPException(
+            status_code=409,
+            detail="Demo seed requires MEMORY_BACKEND=hindsight and configured Hindsight Cloud credentials.",
+        )
+    try:
+        result = await asyncio.to_thread(seed_cloud, repo.strip())
+    except Exception as exc:
+        logger.exception("Could not seed the Hindsight demo bank")
+        raise HTTPException(status_code=502, detail=f"Demo seed failed: {exc}") from exc
+    return {
+        "status": "seeded",
+        "message": f"Seeded {result['items_count']} synthetic memories into Hindsight bank {result['bank_id']}.",
+        **result,
     }
 
 

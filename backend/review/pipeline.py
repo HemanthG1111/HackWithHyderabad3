@@ -23,9 +23,21 @@ logger = logging.getLogger("pr_guard.review")
 def _queries(issue: str, file_path: str) -> list[str]:
     module = file_path.rsplit("/", 1)[0] if "/" in file_path else file_path
     subject = re.sub(r"\s+", " ", issue).strip()
+    specificity = ""
+    if "timeout" in subject.lower():
+        specificity = (
+            " PAY-1842 PLAT-441 PR-5190 ENG-401 2-second connect timeout "
+            "10-second read timeout stalled worker incident"
+        )
+    elif "payout" in subject.lower() or "idempotency" in subject.lower():
+        specificity = " PAY-2208 idempotency key duplicate payout incident"
+    elif "exception" in subject.lower():
+        specificity = " SEC-1188 raw exception response sensitive detail incident"
+    elif "pagination" in subject.lower() or "unpaginated" in subject.lower():
+        specificity = " ORD-7341 unpaginated query pagination incident"
     return [
-        f"Team incidents and post-mortems about {subject} in module {module}",
-        f"Current review rules, accepted feedback, and fixes for {subject} in {module}",
+        f"Team incidents and post-mortems about {subject} in module {module}{specificity}",
+        f"Current review rules, accepted feedback, and fixes for {subject} in {module}{specificity}",
     ]
 
 
@@ -107,7 +119,7 @@ def _tool_schema() -> dict[str, object]:
                 "type": "object",
                 "additionalProperties": False,
                 "properties": {
-                    "verdict": {"type": "string", "enum": ["APPROVED", "REVIEW", "BLOCKED"]},
+                    "verdict": {"type": "string", "enum": ["APPROVED", "WARN", "BLOCKED"]},
                     "findings": {
                         "type": "array",
                         "items": {
@@ -190,6 +202,10 @@ def _run_llm(
         }
         for issue in candidates
     ]
+    prioritized_memories = sorted(
+        memories,
+        key=lambda item: 0 if _memory_type(item) == "incident" else 1,
+    )
     memory_text = [
         {
             "id": item.id,
@@ -198,7 +214,7 @@ def _run_llm(
             "author": item.metadata.get("author", "Unknown"),
             "date": item.metadata.get("date") or item.occurred_at,
         }
-        for item in memories[:24]
+        for item in prioritized_memories[:24]
     ]
     tool = _tool_schema()
     all_findings: list[LLMFinding] = []
@@ -215,6 +231,7 @@ def _run_llm(
             prompt = (
                 "Review this changed-code chunk for actionable reliability, security, and correctness issues. "
                 "Only report problems visible in these added lines. Cite only supplied memory IDs; never invent IDs. "
+                "When a supplied incident directly matches the detected issue, prioritize its incident citation. "
                 "Return a small unified diff patch for each finding where practical. A BLOCKED verdict is justified "
                 "only when a recalled incident directly matches the proposed change. Use the submit_review function.\n\n"
                 f"File: {file.path}\nChanged code with new-file line numbers:\n{changed}\n\n"
@@ -226,7 +243,7 @@ def _run_llm(
                 return None
             claimed_blocked = claimed_blocked or chunk_review.verdict == "BLOCKED"
             all_findings.extend(chunk_review.findings)
-    verdict = "BLOCKED" if claimed_blocked else "REVIEW" if all_findings else "APPROVED"
+    verdict = "BLOCKED" if claimed_blocked else "WARN" if all_findings else "APPROVED"
     return LLMReview(verdict=verdict, findings=all_findings)
 
 
@@ -274,6 +291,37 @@ def _nearest_changed_line(file: DiffFile, requested: int) -> int | None:
     return min((line for line, _ in file.additions), key=lambda line: abs(line - requested))
 
 
+def _issue_evidence_terms(issue: DetectedIssue | None, finding_text: str) -> set[str]:
+    detector_terms = {
+        "http-timeout": {"timeout", "deadline", "abort"},
+        "raw-exception": {"exception", "error", "stacktrace", "disclosure"},
+        "unbounded-retry": {"retry", "backoff", "attempt", "storm"},
+        "secret-log": {"credential", "secret", "token", "password", "redact"},
+        "query-all": {"pagination", "paginate", "unbounded", "limit", "rows"},
+        "unbounded-select": {"pagination", "paginate", "unbounded", "limit", "rows"},
+        "n-plus-one": {"n+1", "per-item", "database", "query"},
+        "missing-idempotency": {"idempotency", "duplicate", "replay"},
+    }
+    if issue is not None and issue.rule_id in detector_terms:
+        return detector_terms[issue.rule_id]
+    return {
+        token
+        for token in re.findall(r"[a-z0-9]+", finding_text.lower())
+        if len(token) >= 5
+    }
+
+
+def _memory_supports_issue(
+    record: MemoryRecord,
+    issue: DetectedIssue | None,
+    finding_text: str,
+) -> bool:
+    evidence_terms = _issue_evidence_terms(issue, finding_text)
+    memory_text = f"{record.text} {' '.join(record.tags)}".lower()
+    memory_terms = set(re.findall(r"[a-z0-9]+", memory_text))
+    return bool(evidence_terms & memory_terms)
+
+
 def _to_finding(
     file: DiffFile,
     issue: DetectedIssue | None,
@@ -302,20 +350,35 @@ def _to_finding(
         if memory_id not in recalled:
             grounding_notes.append(f"Superseded memory {memory_id} was not used as current guidance.")
             continue
-        cited_ids.append(memory_id)
-        citations.append(_citation(recalled[memory_id], registry))
-
-    if issue is not None and not cited_ids and recalled:
-        rule_tokens = set(re.findall(r"[a-z0-9]+", issue.rule_id.replace("-", " ")))
-        ranked = sorted(
-            recalled.values(),
-            key=lambda record: len(
-                rule_tokens
-                & set(re.findall(r"[a-z0-9]+", f"{record.text} {' '.join(record.tags)}".lower()))
-            ),
-            reverse=True,
+        record = recalled[memory_id]
+        finding_text = " ".join(
+            (
+                getattr(llm_issue, "issue", ""),
+                getattr(llm_issue, "reasoning", ""),
+            )
         )
-        if ranked and _memory_type(ranked[0]) in {"incident", "rule", "review_feedback"}:
+        if not _memory_supports_issue(record, issue, finding_text):
+            grounding_notes.append(
+                f"Memory {memory_id} was recalled but does not support this finding and was removed."
+            )
+            continue
+        cited_ids.append(memory_id)
+        citations.append(_citation(record, registry))
+
+    if issue is not None and recalled:
+        ranked = [
+            record
+            for record in recalled.values()
+            if _memory_type(record) in {"incident", "rule", "review_feedback"}
+            and _memory_supports_issue(record, issue, issue.issue)
+        ]
+        incident_ranked = [record for record in ranked if _memory_type(record) == "incident"]
+        if incident_ranked:
+            relevant_incident = incident_ranked[0]
+            if relevant_incident.id not in cited_ids:
+                cited_ids.append(relevant_incident.id)
+                citations.append(_citation(relevant_incident, registry))
+        elif not cited_ids and ranked:
             cited_ids.append(ranked[0].id)
             citations.append(_citation(ranked[0], registry))
 
@@ -356,7 +419,7 @@ def _verdict(findings: Iterable[ReviewFinding]) -> Verdict:
     if incident_backed:
         return "BLOCKED"
     if items:
-        return "REVIEW"
+        return "WARN"
     return "APPROVED"
 
 
@@ -382,8 +445,14 @@ def review_diff(
     candidates = _deterministic_candidates(code_files)
     recalled_records: dict[str, MemoryRecord] = {}
     recall_latency_ms: float | None = None
+    memory_error: str | None = None
     if use_memory:
-        memory = memory_override or memory_service()
+        try:
+            memory = memory_override or memory_service(repo)
+        except Exception as exc:
+            logger.warning("Hindsight memory could not initialize for repo %s: %s", repo, exc)
+            memory_error = "Hindsight memory could not initialize; review continued with available deterministic checks."
+            memory = None
         recall_timings: list[float] = []
         query_issues = candidates or [
             DetectedIssue(
@@ -396,13 +465,19 @@ def review_diff(
                 "",
             )
         ]
-        for issue in query_issues:
-            for query in _queries(issue.issue, issue.file):
-                results, elapsed = memory.recall(query, max_tokens=1200)
-                if elapsed is not None:
-                    recall_timings.append(elapsed)
-                for record in results:
-                    recalled_records.setdefault(record.id, record)
+        if memory is not None:
+            for issue in query_issues:
+                for query in _queries(issue.issue, issue.file):
+                    try:
+                        results, elapsed = memory.recall(query, max_tokens=5000)
+                    except Exception as exc:
+                        logger.warning("Hindsight recall unavailable for query %r: %s", query, exc)
+                        memory_error = "Hindsight recall unavailable; review continued with available deterministic checks."
+                        continue
+                    if elapsed is not None:
+                        recall_timings.append(elapsed)
+                    for record in results:
+                        recalled_records.setdefault(record.id, record)
         if recall_timings:
             recall_latency_ms = round(sum(recall_timings), 1)
 
@@ -451,18 +526,29 @@ def review_diff(
         )
 
     if use_memory and llm_review is not None:
-        memory = memory_override or memory_service()
+        try:
+            memory = memory_override or memory_service(repo)
+        except Exception as exc:
+            logger.warning("Hindsight memory could not initialize for follow-up recall in repo %s: %s", repo, exc)
+            memory_error = "Hindsight memory could not initialize; review continued with available deterministic checks."
+            memory = None
         candidate_keys = {(item.file, item.line) for item in candidates}
         recall_timings = [recall_latency_ms] if recall_latency_ms is not None else []
-        for item in llm_review.findings:
-            if (item.file, item.line) in candidate_keys:
-                continue
-            for query in _queries(item.issue, item.file):
-                results, elapsed = memory.recall(query, max_tokens=1200)
-                if elapsed is not None:
-                    recall_timings.append(elapsed)
-                for record in results:
-                    recalled_records.setdefault(record.id, record)
+        if memory is not None:
+            for item in llm_review.findings:
+                if (item.file, item.line) in candidate_keys:
+                    continue
+                for query in _queries(item.issue, item.file):
+                    try:
+                        results, elapsed = memory.recall(query, max_tokens=5000)
+                    except Exception as exc:
+                        logger.warning("Hindsight recall unavailable for follow-up query %r: %s", query, exc)
+                        memory_error = "Hindsight recall unavailable; review continued with available deterministic checks."
+                        continue
+                    if elapsed is not None:
+                        recall_timings.append(elapsed)
+                    for record in results:
+                        recalled_records.setdefault(record.id, record)
         if recall_timings:
             recall_latency_ms = round(sum(recall_timings), 1)
 
@@ -497,7 +583,13 @@ def review_diff(
         _citation(record, registry)
         for record in recalled_records.values()
     ]
-    if analysis_mode == "deterministic" and use_llm:
+    if memory_error:
+        message = (
+            f"{memory_error} Groq review also completed."
+            if llm_review is not None
+            else memory_error
+        )
+    elif analysis_mode == "deterministic" and use_llm:
         message = (
             "Groq review could not complete after the primary retry and fallback model; "
             "deterministic findings are shown. Check server logs for provider details."

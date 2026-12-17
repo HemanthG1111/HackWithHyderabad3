@@ -5,12 +5,12 @@ from typing import Literal
 from pydantic import BaseModel, Field
 
 Severity = Literal["critical", "high", "medium", "low"]
-Verdict = Literal["APPROVED", "REVIEW", "BLOCKED"]
+Verdict = Literal["APPROVED", "WARN", "BLOCKED"]
 
 
 class ReviewRequest(BaseModel):
     diff: str = Field(max_length=1_000_000)
-    repo: str = "acme/payments-api"
+    repo: str = Field(default="acme/payments-api", min_length=1, max_length=200)
     use_memory: bool = True
 
 
@@ -54,23 +54,23 @@ class FeedbackRequest(BaseModel):
     memory_ids: list[str] = Field(default_factory=list)
     finding_id: str
     issue: str
-    repo: str = "acme/payments-api"
-    author: str = "PR reviewer"
+    repo: str = Field(default="acme/payments-api", min_length=1, max_length=200)
+    author: str = Field(default="PR reviewer", min_length=1, max_length=120)
     accepted: bool
 
 
 class RetirementRequest(BaseModel):
     memory_id: str
     reason: str
-    repo: str = "acme/payments-api"
-    author: str = "PR reviewer"
+    repo: str = Field(default="acme/payments-api", min_length=1, max_length=200)
+    author: str = Field(default="PR reviewer", min_length=1, max_length=120)
 
 
 class TeachRuleRequest(BaseModel):
     text: str = Field(min_length=12, max_length=4000)
     author: str = Field(min_length=1, max_length=120)
-    repo: str = "acme/payments-api"
-    module: str = "general"
+    repo: str = Field(default="acme/payments-api", min_length=1, max_length=200)
+    module: str = Field(default="general", min_length=1, max_length=120)
     severity: Severity = "medium"
     supersedes_memory_id: str | None = None
 
@@ -78,13 +78,13 @@ class TeachRuleRequest(BaseModel):
 class ImportRequest(BaseModel):
     text: str = Field(min_length=1, max_length=100_000)
     author: str = "Imported team history"
-    repo: str = "acme/payments-api"
+    repo: str = Field(default="acme/payments-api", min_length=1, max_length=200)
     source_type: Literal["incident", "rule", "review_feedback", "outcome"] = "incident"
 
 
 class ReflectRequest(BaseModel):
-    query: str = "What recurring incident causes should this team prevent?"
-    repo: str = "acme/payments-api"
+    query: str = Field(default="What recurring incident causes should this team prevent?", min_length=1, max_length=1000)
+    repo: str = Field(default="acme/payments-api", min_length=1, max_length=200)
 
 
 class PatchRequest(BaseModel):

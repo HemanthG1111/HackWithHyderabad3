@@ -17,7 +17,7 @@ The seed corpus contains thirty synthetic memories and twelve Python/TypeScript 
 ## Resume checklist
 
 1. Run `python -m pytest -q` and `npm run build` after further changes.
-2. Confirm whether the live 25-event replay completed. It was started against a new Hindsight bank, but its final stream result was not collected before pausing. If needed, rerun **Replay 30 days** from the dashboard or call the replay stream again.
+2. The live 25-event replay completed against isolated Hindsight bank `pr-guard-replay-1bb32116`. The bank is retained in Hindsight Cloud for inspection; each later replay creates another isolated bank.
 3. If Groq access is available, run a live review and verify tool-call parsing; never print or commit credentials.
 4. Review the Git status and `.gitignore` before staging. `.env`, `.data`, `.venv`, build output, and editor settings must remain untracked.
 5. Continue from `README.md` and `DEMO.md`; do not present new benchmark numbers without rerunning `python -m backend.eval`.
